@@ -4,6 +4,7 @@ import {stylable, appendable, transformable} from './mixin.js';
 import {gaugeController} from './controller.js';
 import {element} from './common.js';
 import {grid} from './grid.js';
+import {subscribe} from './updates.js';
 
 
 // global defs we append to panel's svg element
@@ -48,14 +49,12 @@ export function panel() {
         if (typeof sel === 'string') sel = d3.select(sel);
         // draw and start updating panel
         let controller = gaugeController(),  // establish context for gauges
-            transition = smooth ?
+            transition = smooth && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?
                 (sel => sel.transition().duration(interval || 250).ease(d3.easeLinear)) :
                 (sel => sel),
             _ = sel.append('svg')
-                .attr('width', width).attr('height', height);
-
-        // insert the global defs now that we know the panel size
-        panel.defs.append(...globalDefs(width, height));
+                .attr('width', width).attr('height', height)
+                .attr('viewBox', [0, 0, width, height].join(' '));
 
         _ = _.append('g');
         panel.stylable(_);
@@ -64,42 +63,7 @@ export function panel() {
 
         if (showgrid) grid().width(width).height(height)(_);
 
-        console.log('Starting panel expecting metrics for:', controller.indicators());
-
-        if (!url) {
-            // fake metrics
-            setInterval(() => {
-                controller(controller.fakeMetrics(), transition);
-            }, interval || 250);
-        } else if (interval) {
-            // with non-zero interval, poll an endpoint
-            let latest=0;
-            setInterval(() => {
-                let params = {
-                    latest: latest,
-                    units: latest == 0,
-                };
-                // add the matched metrics once we've determined them
-                if (latest) params.metrics = controller.mappedMetrics();
-                url.search = new URLSearchParams(params).toString();
-                fetch(url)
-                    .then(response => response.json())
-                    .then(data => {
-                        controller(data, transition);
-                        latest = data.latest;
-                    });
-            }, interval);
-        } else {
-            // set interval to 0 or None to use server-sent event endpoint
-            let source = new EventSource(url);
-            url.search = new URLSearchParams({
-                // server should determine best match metrics
-                indicators: controller.indicators()
-            }).toString();
-            source.onmessage = function(e) {
-                controller(JSON.parse(e.data), transition);
-            };
-        }
+        return subscribe(controller, transition, url, interval);
     }
     panel.width = function(_) {
         return arguments.length ? (width = _, panel): width;
@@ -121,7 +85,12 @@ export function panel() {
     }
     stylable(appendable(transformable(panel))).class('g3-panel')
     panel.defs = element('defs')
-    panel.append(panel.defs);
+    panel.append(selection => {
+        // Do not accumulate duplicate filters when rendering a panel again.
+        panel.defs(selection);
+        const defs = selection.select('defs');
+        for (const draw of globalDefs(width, height)) draw(defs);
+    });
 
     return panel;
 }

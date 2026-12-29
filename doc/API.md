@@ -554,7 +554,15 @@ When the object is called via *panel(selector)*,
 it appends an SVG element to *selector*,
 renders its children
 (typically [gauges](#g3-gauge) or other [elements](#g3-element))
-and begins polling for metric updates.
+and begins polling for metric updates. The return value stops updates for
+that rendering. Call it when removing the panel to release its timer, pending
+request or event stream. The SVG stays in place with its last reading.
+
+```js
+const stop = panel('#instruments');
+// When the view is unmounted
+stop();
+```
 
 *panel*.**width**([*width*: integer]) · [source](src/panel.js)
 *panel*.**height**([*height*: integer]) · [source](src/panel.js)
@@ -566,15 +574,18 @@ Set or return the current width or height of the SVG container.
 If defined, *url* sets the URL from which to retrieve metrics,
 otherwise the current URL is returned, defaulting to undefined.
 When URL is undefined, the panel supplies [fake metrics](src/fake.js) for testing.
-Otherwise, an HTTP GET to the *url* should return a JSON dictionary
-of metrics in the form `{metricName: value, ...}`.
+Otherwise, an HTTP GET to the *url* should return a JSON object such as
+`{"latest": 42, "metrics": {"altitude": 3000}, "units": {"altitude": "ft"}}`.
+Units are optional. A partial update may omit unchanged metrics and units.
 
 *panel*.**interval**([*interval*: number]) · [source](src/panel.js)
 
 If defined, *interval* sets the polling interval in milliseconds,
 otherwise the current interval is returned, defaulting to 250.
 The panel will query the configured URL (or generate fake metrics)
-once each interval.
+once each interval. HTTP polling starts immediately and skips ticks while a
+request is pending. With a URL and a zero interval the panel uses server-sent
+events instead, requesting its indicators in the query string.
 
 
 ### Metrics
@@ -587,10 +598,10 @@ You can use [g3py](https://github.com/patricksurry/g3py)
 to provide the server for your panel.  It offers both fake metrics and
 stubs integrated with X-Plane and FS2020.
 
-Simple metrics are provided as a JSON dictionary of {*metricName*: *metricValue*},
-where *metricValue* is either the raw metric value or an object
-of {value: *metricValue*, unit: *unitName*}.
-If *unitName* is a unit recognized by
+Each indicator uses the most specific source seen so far. For example,
+`fuel.left` and `fuel.right` can both use `fuel` until separate readings arrive.
+Once `fuel.left` has appeared, a partial update to `fuel` alone leaves the left
+gauge unchanged. If a source unit is recognized by
 [convert-units](https://github.com/convert-units/convert-units),
 and compatible with any gauge(s) that consumes it,
 G3 will automatically convert between them.

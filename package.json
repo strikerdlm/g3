@@ -28,7 +28,7 @@
       "url": "https://github.com/patricksurry/g3.git"
    },
    "scripts": {
-      "test": "echo \"Error: no test specified\" && exit 1",
+      "test": "node --test",
       "build": "rollup -c",
       "start": "wds --root-dir src --node-resolve --watch --open"
    },
