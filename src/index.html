@@ -1,43 +1,64 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-    <meta charset="utf-8">
-    <link rel="icon" href="material-speed-32.png">
-    <style>
-div.header {
-    text-align: center;
-    font-size: 250%;
-    margin: 15px 0;
-}
-svg {
-    display: block;
-    margin: 0 auto;
-}
-    </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>G3 instrument gallery</title>
+  <style>
+    :root { color-scheme: dark; background: #050608; color: #eef2f7; }
+    main { max-width: 1280px; margin: auto; padding: clamp(1rem, 3vw, 2rem); font: 1rem/1.5 system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 2rem; }
+    h1, h2 { margin: 0; font-weight: 600; letter-spacing: -0.025em; }
+    h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+    h2 { margin-block: 2rem 0.5rem; font-size: 1.25rem; }
+    nav, label, a { display: flex; align-items: center; gap: 0.65rem; min-height: 44px; }
+    nav { flex-wrap: wrap; margin-inline-start: auto; gap: 1.25rem; }
+    a { color: #85d8ff; text-underline-offset: 0.25em; }
+    label, input { cursor: pointer; }
+    input { width: 1.25rem; height: 1.25rem; accent-color: #85d8ff; }
+    :focus-visible { outline: 3px solid #85d8ff; outline-offset: 3px; }
+    .panel { overflow-x: auto; border: 1px solid #343c44; border-radius: 12px; }
+    .panel > svg { display: block; margin: auto; height: auto; }
+    .fit .panel > svg { max-width: 100%; }
+  </style>
 </head>
 <body>
-    <div class='header'>g3.contrib gallery</div>
-    <div id='gauge-gallery'></div>
-    <div class='header'>g3.pointers gallery</div>
-    <div id='pointer-gallery'></div>
-<script>
-window.process = {
-    env: {
-        NODE_ENV: 'development'
+  <main>
+    <header>
+      <h1>G3 instrument gallery</h1>
+      <nav aria-label="Gallery controls">
+        <a href="#pointers">Pointers</a>
+        <label><input id="fit" type="checkbox" checked> Fit to width</label>
+      </nav>
+    </header>
+    <h2 id="gauges">Gauges · simulated readings</h2>
+    <div class="panel" id="gauge-gallery" role="region" aria-labelledby="gauges" tabindex="0"></div>
+    <h2 id="pointers">Pointers</h2>
+    <div class="panel" id="pointer-gallery" role="region" aria-labelledby="pointers" tabindex="0"></div>
+  </main>
+  <script>window.process = { env: { NODE_ENV: 'development' } };</script>
+  <script type="module">
+    import * as g3 from './g3-contrib.js';
+    const fit = document.querySelector('#fit');
+    const instruments = document.querySelector('#gauge-gallery');
+    const pointers = document.querySelector('#pointer-gallery');
+    let columns, stopInstruments, stopPointers;
+    function resize() {
+      document.querySelector('main').classList.toggle('fit', fit.checked);
+      const count = fit.checked ? Math.max(1, Math.min(4, Math.floor(instruments.clientWidth / 210))) : 4;
+      if (count === columns) return;
+      columns = count;
+      stopInstruments?.();
+      stopPointers?.();
+      instruments.replaceChildren();
+      pointers.replaceChildren();
+      const panels = columns === 4 ? g3.gallery : g3.createGallery(columns);
+      stopInstruments = panels.contrib('#gauge-gallery');
+      stopPointers = panels.pointers('#pointer-gallery');
     }
-}
-</script>
-
-<script type='module'>
-import * as g3 from './g3-contrib.js';
-
-// A panel with all contrib gauges
-g3.gallery.contrib('#gauge-gallery');
-//g3.gallery.contrib.url('http://0.0.0.0:8000/metrics.json')('#gauge-gallery');
-
-// A panel showing all the pointer shapes
-g3.gallery.pointers('#pointer-gallery');
-
-</script>
+    fit.addEventListener('change', resize);
+    resize();
+    new ResizeObserver(resize).observe(instruments);
+  </script>
 </body>
 </html>

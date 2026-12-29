@@ -1,14 +1,25 @@
-<html>
-  <body>
-    <script src="./g3-examples.js"></script>
-    <script>
-var panel = g3.panel('SimplePanel')
-        .width(600).height(300)
-        .append(
-            g3.put().x(150).y(150).append(g3.gauge('clockSimple')),
-            g3.put().x(450).y(150).append(g3.gauge('headingDHC2')),
-        );
-panel('body');
-    </script>
-  </body>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clock and heading · G3</title>
+  <style>
+    main { max-width: 600px; margin: 1rem auto; }
+    main svg { display: block; width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <main aria-label="Clock and heading with simulated readings"></main>
+  <script src="./g3-contrib.min.js"></script>
+  <script>
+    const panel = g3.panel()
+      .width(600).height(300)
+      .append(
+        g3.put().x(150).y(150).append(g3.contrib.clocks.simple()),
+        g3.put().x(450).y(150).append(g3.contrib.nav.heading.generic())
+      );
+    panel('main');
+  </script>
+</body>
 </html>

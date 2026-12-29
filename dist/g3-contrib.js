@@ -9055,126 +9055,103 @@
         volumeFlowRate: measure,
     };
 
-    const convertUnits = configMeasurements(allMeasures),
+    // Rollup uses the ESM entry. Node exposes the CommonJS default on the namespace.
+    const configure = configMeasurements.default || configMeasurements;
+    const convertUnits = configure(allMeasures),
         knownUnits = convertUnits().possibilities();
 
+    exports.activeController = void 0;  // current context for gauges to register with
 
-    exports.activeController = void 0;  // hack to provide current context for gauges to register with
-
-
-    function maybeConvert(v, fromUnit, toUnit) {
-        var u = v;
-        if (fromUnit && toUnit) {
+    function maybeConvert(value, from, to) {
+        if (from && to && from !== to) {
             try {
-                u = convertUnits(v).from(fromUnit).to(toUnit);
-            } catch(err) {
-                console.log('Unit conversion error: ' + err.message);
+                return convertUnits(value).from(from).to(to);
+            } catch (err) {
+                console.warn('Unit conversion error: ' + err.message);
+                return;
             }
-        } else if (typeof v === 'string' && v.match(/^\d{4}-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d/)) {
-            // convert string-serialized date metrics back to JS objects
-            u = new Date(v);
         }
-        return u;
+        if (typeof value === 'string' && /^\d{4}-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d/.test(value)) {
+            return new Date(value);
+        }
+        return value;
     }
 
-
     function gaugeController() {
-        /*
-        create a gauge controller that we'll use to update values
+        const callbacks = new Map(),
+            fakes = new Map(),
+            sources = new Set(),
+            units = new Map();
+        let bindings = null;
 
-        `callbacks` is keyed by the panel indicator names,
-        which can be more precise than the actual metric name, e.g. fuel.copilot;
-        `updaters` is populated after the first call with best match to actual metrics
-        */
-
-        var callbacks = {},     // nested dict of metric => (unit || '') => list of update fns
-            fakes = {},         // dict of metric => generator
-            updaters = null;    // dict of metric keys => {metric: unit: updaters: {unit: fns}}
-
-        // call the controller to display current metric values
-        function gaugeController(data, transition) {
-            /*
-            data is a dictionary {latest: 1234, metrics: {}, [units: {}]}
-            where metrics is a dictionary
-            with keys like: "metric.some.qualification"
-            and corresponding values
-            */
-            if (!updaters) {
-                // First call, we establish the mapping from metric keys => callbacks
-                updaters = {};
-                Object.keys(data.metrics).forEach(m => {
-                    updaters[m] = {unit: data.units[m] || '', updaters: null};
-                });
-
-                Object.entries(callbacks).forEach(([m, ufs]) => {
-                    /*
-                    for each callback, find best qualified metric from the input values,
-                    which we'll convert to appropriate units
-                    e.g. a gauge requesting fuel.copilot.rear will match
-                    a metric called fuel.copilot.rear,
-                    or else fuel.copilot or else simply fuel but never fuel.pilot
-                    */
-                    var ks = m.split('.'),
-                        matched = false;
-                    while (ks.length && !matched) {
-                        let k = ks.join('.');
-                        if (k in updaters) {
-                            updaters[k].updaters = ufs;
-                            matched = true;
-                        }
-                        ks.pop();
-                    }
-                    if (!matched) console.log('Warning: no source metric matching', m);
-                });
-                Object.entries(updaters).forEach(([m, d]) => {
-                    if (!d.updaters) {
-                        console.log('Warning: unmapped source metric', m);
-                        delete updaters[m];
-                    }
-                });
-            }
-
-            // Trigger updates for each source metric
-            Object.entries(updaters).forEach(([m, d]) => {
-                if (m in data.metrics) {
-                    Object.entries(d.updaters).forEach(([unit, fs]) => {
-                        let v = maybeConvert(data.metrics[m], d.unit, unit);
-                        if (typeof v == 'undefined') {
-                            console.log(`Warning: failed to convert ${data.metrics[m]} from ${d.unit} to ${unit}`);
-                        } else {
-                            fs.forEach(f => f(v, transition));
-                        }
-                    });
+        // Deltas can omit unchanged readings. Once fuel.left has appeared, a
+        // later update to fuel alone must not move the left needle.
+        function bind() {
+            const result = new Map();
+            for (const [indicator, targets] of callbacks) {
+                let source = indicator;
+                while (!sources.has(source)) {
+                    const dot = source.lastIndexOf('.');
+                    if (dot < 0) break;
+                    source = source.slice(0, dot);
                 }
-            });
+                if (!sources.has(source)) continue;
+
+                // Separate indicators can fall back to one source. Convert once
+                // for each target unit, then update every associated instrument.
+                if (!result.has(source)) result.set(source, new Map());
+                const group = result.get(source);
+                for (const [unit, handlers] of targets) {
+                    if (!group.has(unit)) group.set(unit, []);
+                    group.get(unit).push(...handlers);
+                }
+            }
+            return result;
         }
+
+        function gaugeController(data, transition) {
+            if (!data || !data.metrics || typeof data.metrics !== 'object' || Array.isArray(data.metrics)) return;
+            if (data.units) {
+                for (const [name, unit] of Object.entries(data.units)) units.set(name, unit);
+            }
+            const metrics = Object.keys(data.metrics);
+            const previous = sources.size;
+            for (const name of metrics) sources.add(name);
+            if (!bindings || sources.size !== previous) bindings = bind();
+
+            for (const name of metrics) {
+                const targets = bindings.get(name);
+                const raw = data.metrics[name];
+                if (!targets || raw == null) continue;
+                for (const [unit, handlers] of targets) {
+                    const value = maybeConvert(raw, units.get(name), unit);
+                    if (value === undefined) continue;
+                    for (const update of handlers) update(value, transition);
+                }
+            }
+        }
+
         gaugeController.register = function(updater, metric, unit) {
             if (!metric) return;
+            if (!callbacks.has(metric)) callbacks.set(metric, new Map());
+            const targets = callbacks.get(metric);
             unit = unit || '';
-            if (!(metric in callbacks)) callbacks[metric] = {};
-            if (!(unit in callbacks[metric])) callbacks[metric][unit] = [];
-            callbacks[metric][unit].push(updater);
+            if (!targets.has(unit)) targets.set(unit, []);
+            targets.get(unit).push(updater);
+            bindings = null;
         };
         gaugeController.fake = function(metric, generator) {
-            fakes[metric] = generator;
+            fakes.set(metric, generator);
         };
         gaugeController.fakeMetrics = function() {
             return {
                 latest: 0,
                 units: {},
-                metrics: Object.fromEntries(
-                    Object.entries(fakes).map(([m, g]) => [m, g()])
-                )
-            }
+                metrics: Object.fromEntries(Array.from(fakes, ([name, generate]) => [name, generate()]))
+            };
         };
-        gaugeController.indicators = function() {
-            // return panel indicator keys, available at startup but possibly more specific than actual metrics
-            return Object.keys(callbacks);
-        };
-        gaugeController.mappedMetrics = function() {
-            // return matched metrics, available after first data update
-            return updaters && Object.keys(updaters);
-        };
+        gaugeController.indicators = () => Array.from(callbacks.keys());
+        gaugeController.mappedMetrics = () => bindings && Array.from(bindings.keys());
         exports.activeController = gaugeController;
         return gaugeController;
     }
@@ -9312,6 +9289,75 @@
         return stylable(grid);
     }
 
+    // Each rendering owns its cursor and connection. Keep the caller's URL intact.
+    function subscribe(controller, transition, url, interval) {
+        if (!url) {
+            const timer = setInterval(() => controller(controller.fakeMetrics(), transition), interval || 250);
+            return () => clearInterval(timer);
+        }
+
+        const endpoint = new URL(url);
+        if (!interval) {
+            endpoint.searchParams.set('indicators', controller.indicators().join(','));
+            const source = new EventSource(endpoint);
+            source.onmessage = event => {
+                let data;
+                try {
+                    data = JSON.parse(event.data);
+                } catch {
+                    console.warn('Ignoring malformed panel event');
+                    return;
+                }
+                controller(data, transition);
+            };
+            return () => {
+                source.onmessage = null;
+                source.close();
+            };
+        }
+
+        let latest = 0, pending, stopped = false, failed = false;
+        async function poll() {
+            // A slow response must never arrive after a newer reading.
+            if (stopped || pending) return;
+            pending = new AbortController();
+            const timeout = setTimeout(() => pending.abort(), Math.max(10000, interval * 2));
+            try {
+                const request = new URL(endpoint);
+                request.searchParams.set('latest', latest);
+                request.searchParams.set('units', !latest);
+                const mapped = controller.mappedMetrics();
+                if (latest && mapped?.length) request.searchParams.set('metrics', mapped.join(','));
+
+                const response = await fetch(request, {signal: pending.signal});
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const data = await response.json();
+                if (stopped || pending.signal.aborted) return;
+                if (!data?.metrics || typeof data.metrics !== 'object' || Array.isArray(data.metrics)) {
+                    throw new Error('Missing panel metrics');
+                }
+                controller(data, transition);
+                latest = data.latest ?? latest;
+                failed = false;
+            } catch (error) {
+                // Retain the last good cursor. Report an outage once, then retry.
+                if (!stopped && !failed) console.warn('Panel update failed:', error.message);
+                failed = true;
+            } finally {
+                clearTimeout(timeout);
+                pending = null;
+            }
+        }
+
+        const timer = setInterval(poll, interval);
+        poll();
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+            pending?.abort();
+        };
+    }
+
     // global defs we append to panel's svg element
     const globalDefs = (width, height) => [
         element('radialGradient', {
@@ -9354,14 +9400,12 @@
             if (typeof sel === 'string') sel = select(sel);
             // draw and start updating panel
             let controller = gaugeController(),  // establish context for gauges
-                transition = smooth ?
+                transition = smooth && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?
                     (sel => sel.transition().duration(interval || 250).ease(linear$1)) :
                     (sel => sel),
                 _ = sel.append('svg')
-                    .attr('width', width).attr('height', height);
-
-            // insert the global defs now that we know the panel size
-            panel.defs.append(...globalDefs(width, height));
+                    .attr('width', width).attr('height', height)
+                    .attr('viewBox', [0, 0, width, height].join(' '));
 
             _ = _.append('g');
             panel.stylable(_);
@@ -9370,42 +9414,7 @@
 
             if (showgrid) grid().width(width).height(height)(_);
 
-            console.log('Starting panel expecting metrics for:', controller.indicators());
-
-            if (!url) {
-                // fake metrics
-                setInterval(() => {
-                    controller(controller.fakeMetrics(), transition);
-                }, interval || 250);
-            } else if (interval) {
-                // with non-zero interval, poll an endpoint
-                let latest=0;
-                setInterval(() => {
-                    let params = {
-                        latest: latest,
-                        units: latest == 0,
-                    };
-                    // add the matched metrics once we've determined them
-                    if (latest) params.metrics = controller.mappedMetrics();
-                    url.search = new URLSearchParams(params).toString();
-                    fetch(url)
-                        .then(response => response.json())
-                        .then(data => {
-                            controller(data, transition);
-                            latest = data.latest;
-                        });
-                }, interval);
-            } else {
-                // set interval to 0 or None to use server-sent event endpoint
-                let source = new EventSource(url);
-                url.search = new URLSearchParams({
-                    // server should determine best match metrics
-                    indicators: controller.indicators()
-                }).toString();
-                source.onmessage = function(e) {
-                    controller(JSON.parse(e.data), transition);
-                };
-            }
+            return subscribe(controller, transition, url, interval);
         }
         panel.width = function(_) {
             return arguments.length ? (width = _, panel): width;
@@ -9427,7 +9436,12 @@
         };
         stylable(appendable(transformable(panel))).class('g3-panel');
         panel.defs = element('defs');
-        panel.append(panel.defs);
+        panel.append(selection => {
+            // Do not accumulate duplicate filters when rendering a panel again.
+            panel.defs(selection);
+            const defs = selection.select('defs');
+            for (const draw of globalDefs(width, height)) draw(defs);
+        });
 
         return panel;
     }
@@ -10998,7 +11012,7 @@ text.g3-gauge-label, .g3-axis-labels text {
                 axisTicks().step(10).inset(2).size(5),
                 axisLabels().step(20).size(14).inset(20).format(v => v.toString().padEnd(3, '\u00A0')),
                 axisLabels({'-3': 'mph'}).inset(24).size(6),
-                gauge().metric('speed').unit('kph')
+                gauge().metric('speed').unit('km/h')
                     .measure(linear().domain([0,1.60934*160]).range([-120,120]))
                     .r(66)
                     .append(
@@ -11275,32 +11289,38 @@ text {fill: #ccc}
         pointers = Object.keys(pointers$1);
 
 
-    var gallery = {
-        contrib: panel()
-            .width(320*4).height(320*Math.floor((gauges.length+3)/4) + 40)
-            .append(
-                ...gauges.map(
-                    ([k, g], i) => put()
-                        .x(320*(i%4)+160).y(320*Math.floor(i/4)+160).scale(1.28)
-                        .append(g, gaugeLabel(k).y(120))
-                )
-            ),
-        pointers: panel()
-            .width(240*4).height(240*Math.floor((pointers.length+4)/4) + 40)
-            .append(
-                ...pointers.map(
-                    (k, i) => put()
-                        .x(240*(i%4) + 120).y(240*Math.floor(i/4) + 120)
-                        .append(
-                            gauge().append(
-                                axisLine().style('stroke: #333'),
-                                indicatePointer().shape(k),
-                            ),
-                            gaugeLabel(k).y(110).size(15)
-                        )
-                )
-            ),
-    };
+    // Use fewer columns on compact screens without changing the default layout.
+    function createGallery(columns = 4) {
+        if (!Number.isInteger(columns) || columns < 1) throw new RangeError('Expected a positive column count');
+        return {
+            contrib: panel()
+                .width(320*columns).height(320*Math.ceil(gauges.length/columns) + 40)
+                .append(
+                    ...gauges.map(
+                        ([k, g], i) => put()
+                            .x(320*(i%columns)+160).y(320*Math.floor(i/columns)+160).scale(1.28)
+                            .append(g, gaugeLabel(k).y(120))
+                    )
+                ),
+            pointers: panel()
+                .width(240*columns).height(240*Math.ceil(pointers.length/columns) + 40)
+                .append(
+                    ...pointers.map(
+                        (k, i) => put()
+                            .x(240*(i%columns) + 120).y(240*Math.floor(i/columns) + 120)
+                            .append(
+                                gauge().append(
+                                    axisLine().style('stroke: #333'),
+                                    indicatePointer().shape(k),
+                                ),
+                                gaugeLabel(k).y(110).size(15)
+                            )
+                    )
+                ),
+        };
+    }
+
+    const gallery = createGallery();
 
     exports.axisLabels = axisLabels;
     exports.axisLine = axisLine;
@@ -11309,6 +11329,7 @@ text {fill: #ccc}
     exports.categoricalSeries = categoricalSeries;
     exports.contrib = contrib;
     exports.convertUnits = convertUnits;
+    exports.createGallery = createGallery;
     exports.datetimeSeries = datetimeSeries;
     exports.elapsedSecondsSeries = elapsedSecondsSeries;
     exports.element = element;
